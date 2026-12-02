@@ -1,4 +1,5 @@
 """Tabular Q-learning or SARSA on the 5x5 board (baseline before function approximation).
+    NOTE: This file is currently not implemented, as I am not spending time on this currently. possible in the future.
 
     python rl-program/train_tabular.py                  # trains with CONFIG below
     python rl-program/train_tabular.py --algorithm sarsa --run tabular_sarsa
