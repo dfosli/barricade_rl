@@ -77,3 +77,15 @@ with modifications to fit this project:
 - support for plugging trained agents in as players
 - the jump rule above
 - fixes to the built-in AI's state caching
+
+## My comments while working on this
+I first wanted to create A bot using the "simplest algorithm". From my course theory
+at university, this was a tabular Q-learning approach, where every state saves
+the value of every action it can take. with every new playthrough (episode) of a game
+the states visited are updated, and depending on whether the game was a win or loss,
+the algorithm will naturally increase the value of moves that turn into wins, and
+decrease those that turn into losses.
+
+However, we run into a problem very fast. There are 81 squares and two pawns. together with up to 10 walls each that can be placed on a 8*8 grid (with some restrictions), we are looking at millions of states, with many actions every state. This is way too computationally expensive, as during training a program will not be able to visit a state enough times to find out the best option. Even when I downscaled the board to 5x5 with 2 walls each (effectively removing strategy), still we were looking at hundreds of thousands of states.
+
+You can see how many states are unvisited when play the tabular bots in 5x5: the game will tell you when a state in the game is unvisited when the "show agent values" setting is on. Clearly, this approach was not optimal.
