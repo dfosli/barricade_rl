@@ -9,11 +9,13 @@ Rules for a model:
   * subclass QuoridorModel and call super().__init__() first
   * constructor arguments must be plain values (numbers, tuples, strings): they are stored in the
     checkpoint and passed again when the model is loaded
-  * forward(obs) gets (B, self.obs_size) floats and returns (B, 140) action scores
-    (use vector_to_planes(obs) if you want (B, C, 9, 9) board planes)
+  * forward(obs) gets (B, self.obs_size) floats and returns (B, self.n_actions) action scores
+    (use vector_to_planes(obs) if you want (B, C, N, N) board planes)
   * if forward returns more than the scores (e.g. actor-critic (logits, value)), override
-    action_values(obs) to return only the (B, 140) scores
-  * set include_distances = False to train without the two path-length features (292 inputs)
+    action_values(obs) to return only the (B, self.n_actions) scores
+  * set include_distances = False to train without the two path-length features
+  * use self.obs_size / self.n_actions / self.board_size instead of fixed numbers: then the same
+    model works on the 9x9 and the 5x5 board (CONFIG['board_size'] in train.py)
 """
 import torch
 import torch.nn as nn

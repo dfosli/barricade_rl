@@ -3,8 +3,10 @@
 Every agent implements ``act(obs, mask) -> int``:
 
 * ``obs``  – observation vector from :func:`quoridor_rl.encoding.encode_observation`
-* ``mask`` – (140,) bool array of legal actions
-* returns a canonical action index (0..139) where ``mask[index]`` is True
+* ``mask`` – bool array of legal actions (140 on the 9x9 board, 44 on 5x5)
+* returns a canonical action index where ``mask[index]`` is True
+
+All agents here work on every board size (it is read from the observation).
 
 That is all the env, the evaluator and the GUI need, so your RL agent only has to implement it.
 """
@@ -14,7 +16,7 @@ from typing import Callable, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
-from .encoding import H_WALL_START, NUM_MOVE_ACTIONS, V_WALL_START, index_to_action, observation_to_state
+from .encoding import H_WALL_START, NUM_MOVE_ACTIONS, index_to_action, observation_to_state, v_wall_start
 from .rules import apply_action, distance_map, path_length, shortest_path, walls_on_path
 
 
@@ -91,11 +93,12 @@ class HeuristicAgent:
         my_path, opp_path = shortest_path(state, 0), shortest_path(state, 1)
         base = len(my_path) - len(opp_path)
         # Only walls touching one of the two shortest paths can change the score
-        h_my, v_my = walls_on_path(my_path)
-        h_opp, v_opp = walls_on_path(opp_path)
+        grid, v_start = state.size - 1, v_wall_start(state.size)
+        h_my, v_my = walls_on_path(my_path, grid)
+        h_opp, v_opp = walls_on_path(opp_path, grid)
         relevant = np.zeros(len(mask), dtype=bool)
-        relevant[H_WALL_START:V_WALL_START] = (h_my | h_opp).ravel()
-        relevant[V_WALL_START:] = (v_my | v_opp).ravel()
+        relevant[H_WALL_START:v_start] = (h_my | h_opp).ravel()
+        relevant[v_start:] = (v_my | v_opp).ravel()
 
         my_dist = distance_map(state, 0)
         best_score, best = None, []

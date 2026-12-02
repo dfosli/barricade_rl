@@ -51,6 +51,38 @@ print(env.render())
 print(evaluate(my_agent, opponent='builtin', n_games=10))
 ```
 
+## Small 5x5 board (tabular baseline)
+
+Everything also works on a 5x5 board with 2 walls per player, small enough for a Q-table:
+
+| | 9x9 (standard) | 5x5 |
+|---|---|---|
+| walls per player | 10 | 2 |
+| actions (`num_actions(size)`) | 140 | 44 (12 moves + 16 horizontal + 16 vertical walls) |
+| observation (`obs_size(dist, size)`) | 294 / 292 | 86 / 84 |
+
+```python
+from quoridor_rl import QuoridorEnv, TabularQAgent
+
+env = QuoridorEnv(opponent='random', board_size=5, include_distances=False)
+agent = TabularQAgent(board_size=5, epsilon=0.1)       # Q-table: dict {state key: 44 Q-values}
+obs, info = env.reset()
+action = agent.act(obs, info['action_mask'])          # epsilon-greedy over legal actions
+next_obs, reward, terminated, truncated, info = env.step(action)
+q = agent.row(obs)                                    # editable Q-values of this state
+# ... your update rule, e.g. Q-learning with agent.best_value(next_obs, info['action_mask'])
+agent.save('tabular_q')                               # -> checkpoints/tabular_q.qtable
+```
+
+* `GameState.initial(size=5)`, `QuoridorEnv(board_size=5)`, `evaluate(..., board_size=5)` (defaults to
+  `agent.board_size`), `play_game(..., board_size=5)`, `BuiltinAI(board_size=5)`.
+* `observation_key(obs)`: compact hashable key of a position (the Q-table key).
+* Networks: `CONFIG['board_size'] = 5` in train.py, or `create_model(name, board_size=5)`. Models that
+  use `self.obs_size` / `self.n_actions` work unchanged on both sizes.
+* Checkpoints remember their board size (`checkpoint_info(path)`); in the game menu, *Board size*
+  switches between 9x9 and 5x5 and only the checkpoints made for that size are offered.
+  Old checkpoints without a size are 9x9.
+
 ## Function reference
 
 ### Environment – `quoridor_rl.env`

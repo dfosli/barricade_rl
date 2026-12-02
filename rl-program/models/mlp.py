@@ -8,7 +8,7 @@ from .base import QuoridorModel, register_model
 
 @register_model('mlp')
 class QuoridorMLP(QuoridorModel):
-    description = 'Fully connected network on the 294-value observation'
+    description = 'Fully connected network on the observation vector (294 values on 9x9, 86 on 5x5)'
 
     def __init__(self, hidden: Sequence[int] = (256, 256)):
         super().__init__()

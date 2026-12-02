@@ -1,11 +1,14 @@
 """Fast, pygame-free Quoridor rules that mirror the engine in ``engine/src``.
 
-Coordinates are absolute board coordinates ``(row, col)``, 0..8:
+Coordinates are absolute board coordinates ``(row, col)``, 0..N-1 (N = 9 standard, 5 small board):
 
-* Player 0 (red) starts at (8, 4) and must reach row 0.
-* Player 1 (blue) starts at (0, 4) and must reach row 8.
+* Player 0 (red) starts at (N-1, N//2) and must reach row 0.
+* Player 1 (blue) starts at (0, N//2) and must reach row N-1.
 
-Walls are anchored on an 8x8 grid, exactly like the engine's ``Wall(coord, horiz)``:
+The board size is not stored separately: it is read from the wall arrays (``state.size``), so every
+function below works for any size. ``GameState.initial(size=5)`` starts a 5x5 game with 2 walls each.
+
+Walls are anchored on an (N-1)x(N-1) grid, exactly like the engine's ``Wall(coord, horiz)``:
 
 * horizontal wall (i, j) blocks moving between rows i and i+1 in columns j and j+1
 * vertical wall   (i, j) blocks moving between cols j and j+1 in rows    i and i+1
@@ -24,12 +27,29 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-BOARD_SIZE = 9
+BOARD_SIZE = 9          # standard board (the defaults everywhere)
 WALL_GRID = BOARD_SIZE - 1
 NUM_WALLS = 10
 START_POSITIONS = ((8, 4), (0, 4))
 GOAL_ROWS = (0, 8)
 UNREACHABLE = 999
+
+# Supported board sizes and their walls per player (same table as the engine's cfg.BOARD_SIZES)
+BOARD_PRESETS = {9: 10, 5: 2}
+
+
+def default_num_walls(size: int) -> int:
+    """Walls per player for a board size: 10 on 9x9, 2 on 5x5."""
+    return BOARD_PRESETS.get(size, max(1, round(NUM_WALLS * (size - 1) / (BOARD_SIZE - 1))))
+
+
+def start_positions(size: int = BOARD_SIZE) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+    return (size - 1, size // 2), (0, size // 2)
+
+
+def goal_rows(size: int = BOARD_SIZE) -> Tuple[int, int]:
+    """Goal row of player 0 (red, top row) and player 1 (blue, bottom row)."""
+    return 0, size - 1
 
 Cell = Tuple[int, int]
 # Orthogonal directions as (d_row, d_col): up, down, left, right
@@ -45,7 +65,7 @@ class PawnMove:
 
 @dataclass(frozen=True)
 class WallPlacement:
-    """Place a wall anchored at (row, col) on the 8x8 wall grid."""
+    """Place a wall anchored at (row, col) on the (N-1)x(N-1) wall grid (8x8 on the standard board)."""
     row: int
     col: int
     horizontal: bool
@@ -66,8 +86,19 @@ class GameState:
     _edges: Optional[tuple] = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def initial(cls, first_player: int = 0) -> "GameState":
-        return cls(current_player=first_player)
+    def initial(cls, first_player: int = 0, size: int = BOARD_SIZE,
+                num_walls: Optional[int] = None) -> "GameState":
+        """Start position. size=5 gives the small board (num_walls defaults to 2 there)."""
+        if num_walls is None:
+            num_walls = default_num_walls(size)
+        grid = size - 1
+        return cls(start_positions(size), (num_walls, num_walls),
+                   np.zeros((grid, grid), dtype=bool), np.zeros((grid, grid), dtype=bool), first_player)
+
+    @property
+    def size(self) -> int:
+        """Board size N (the board is N x N)."""
+        return self.h_walls.shape[0] + 1
 
     def copy(self) -> "GameState":
         return GameState(self.pawns, self.walls_left, self.h_walls.copy(), self.v_walls.copy(),
@@ -76,8 +107,9 @@ class GameState:
     @property
     def winner(self) -> Optional[int]:
         """0 or 1 if a pawn has reached its goal row, else None."""
+        goals = goal_rows(self.size)
         for p in (0, 1):
-            if self.pawns[p][0] == GOAL_ROWS[p]:
+            if self.pawns[p][0] == goals[p]:
                 return p
         return None
 
@@ -92,14 +124,15 @@ class GameState:
     def edges(self):
         """Blocked-edge tables ``(south, east)`` as nested lists (cached).
 
-        ``south[r][c]`` is True if (r, c) -> (r+1, c) is blocked (8 x 9),
-        ``east[r][c]``  is True if (r, c) -> (r, c+1) is blocked (9 x 8).
+        ``south[r][c]`` is True if (r, c) -> (r+1, c) is blocked ((N-1) x N),
+        ``east[r][c]``  is True if (r, c) -> (r, c+1) is blocked (N x (N-1)).
         """
         if self._edges is None:
-            south = np.zeros((WALL_GRID, BOARD_SIZE), dtype=bool)
+            n = self.size
+            south = np.zeros((n - 1, n), dtype=bool)
             south[:, :-1] |= self.h_walls
             south[:, 1:] |= self.h_walls
-            east = np.zeros((BOARD_SIZE, WALL_GRID), dtype=bool)
+            east = np.zeros((n, n - 1), dtype=bool)
             east[:-1, :] |= self.v_walls
             east[1:, :] |= self.v_walls
             self._edges = (south.tolist(), east.tolist())
@@ -114,30 +147,33 @@ class GameState:
 # --------------------------------------------------------------------------- #
 def _open(south, east, r: int, c: int, dr: int, dc: int) -> bool:
     """True if moving one step from (r, c) by (dr, dc) stays on the board and crosses no wall."""
+    last = len(south)  # = N-1, the last row/col index
     if dr == -1:
         return r > 0 and not south[r - 1][c]
     if dr == 1:
-        return r < WALL_GRID and not south[r][c]
+        return r < last and not south[r][c]
     if dc == -1:
         return c > 0 and not east[r][c - 1]
-    return c < WALL_GRID and not east[r][c]
+    return c < last and not east[r][c]
 
 
 def _neighbors(south, east, r: int, c: int):
+    last = len(south)  # = N-1
     if r > 0 and not south[r - 1][c]:
         yield r - 1, c
-    if r < WALL_GRID and not south[r][c]:
+    if r < last and not south[r][c]:
         yield r + 1, c
     if c > 0 and not east[r][c - 1]:
         yield r, c - 1
-    if c < WALL_GRID and not east[r][c]:
+    if c < last and not east[r][c]:
         yield r, c + 1
 
 
 def _has_path(south, east, start: Cell, goal_row: int) -> bool:
     if start[0] == goal_row:
         return True
-    seen = [[False] * BOARD_SIZE for _ in range(BOARD_SIZE)]
+    n = len(south) + 1
+    seen = [[False] * n for _ in range(n)]
     seen[start[0]][start[1]] = True
     stack = [start]
     while stack:
@@ -175,13 +211,14 @@ def _shortest_path(south, east, start: Cell, goal_row: int) -> Optional[List[Cel
 #  Public rule functions                                                        #
 # --------------------------------------------------------------------------- #
 def distance_map(state: GameState, player: int) -> np.ndarray:
-    """(9, 9) int array: number of steps from every cell to ``player``'s goal row,
+    """(N, N) int array: number of steps from every cell to ``player``'s goal row,
     ignoring pawns. Unreachable cells hold ``UNREACHABLE``."""
     south, east = state.edges()
-    goal = GOAL_ROWS[player]
-    dist = [[UNREACHABLE] * BOARD_SIZE for _ in range(BOARD_SIZE)]
+    n = state.size
+    goal = goal_rows(n)[player]
+    dist = [[UNREACHABLE] * n for _ in range(n)]
     queue = deque()
-    for c in range(BOARD_SIZE):
+    for c in range(n):
         dist[goal][c] = 0
         queue.append((goal, c))
     while queue:
@@ -203,7 +240,7 @@ def path_length(state: GameState, player: int) -> int:
 def shortest_path(state: GameState, player: int) -> Optional[List[Cell]]:
     """One shortest path (list of cells, starting at the pawn) to the goal row."""
     south, east = state.edges()
-    return _shortest_path(south, east, state.pawns[player], GOAL_ROWS[player])
+    return _shortest_path(south, east, state.pawns[player], goal_rows(state.size)[player])
 
 
 def legal_pawn_moves(state: GameState, player: Optional[int] = None) -> List[Cell]:
@@ -234,7 +271,7 @@ def legal_pawn_moves(state: GameState, player: Optional[int] = None) -> List[Cel
 
 
 def wall_fits(state: GameState) -> Tuple[np.ndarray, np.ndarray]:
-    """(h_fit, v_fit) 8x8 bool arrays: walls that do not overlap or cross existing walls
+    """(h_fit, v_fit) (N-1)x(N-1) bool arrays: walls that do not overlap or cross existing walls
     (no path check)."""
     h, v = state.h_walls, state.v_walls
     h_fit = ~h & ~v
@@ -253,26 +290,29 @@ def _wall_edges(i: int, j: int, horizontal: bool):
     return ((1, i, j), (1, i + 1, j))
 
 
-def walls_on_path(path: Sequence[Cell]) -> Tuple[np.ndarray, np.ndarray]:
-    """(h, v) 8x8 bool arrays of wall positions that would block at least one step of ``path``.
-    Walls outside these arrays cannot change the length of that path."""
-    on_path_h = np.zeros((WALL_GRID, WALL_GRID), dtype=bool)
-    on_path_v = np.zeros((WALL_GRID, WALL_GRID), dtype=bool)
+def walls_on_path(path: Sequence[Cell], wall_grid: int = WALL_GRID) -> Tuple[np.ndarray, np.ndarray]:
+    """(h, v) bool arrays (wall_grid = N-1 square) of wall positions that would block at least one
+    step of ``path``. Walls outside these arrays cannot change the length of that path."""
+    g = wall_grid
+    on_path_h = np.zeros((g, g), dtype=bool)
+    on_path_v = np.zeros((g, g), dtype=bool)
     for (r1, c1), (r2, c2) in zip(path, path[1:]):
         if r1 != r2:  # vertical step crosses south[min(r)][c] -> horizontal walls (r, c-1), (r, c)
             r = min(r1, r2)
-            on_path_h[r, max(c1 - 1, 0):min(c1, WALL_GRID - 1) + 1] = True
+            on_path_h[r, max(c1 - 1, 0):min(c1, g - 1) + 1] = True
         else:  # horizontal step crosses east[r][min(c)] -> vertical walls (r-1, c), (r, c)
             c = min(c1, c2)
-            on_path_v[max(r1 - 1, 0):min(r1, WALL_GRID - 1) + 1, c] = True
+            on_path_v[max(r1 - 1, 0):min(r1, g - 1) + 1, c] = True
     return on_path_h, on_path_v
 
 
 def legal_walls(state: GameState, player: Optional[int] = None) -> Tuple[np.ndarray, np.ndarray]:
-    """(h_legal, v_legal) 8x8 bool arrays of walls ``player`` (default: current) may place."""
+    """(h_legal, v_legal) (N-1)x(N-1) bool arrays of walls ``player`` (default: current) may place."""
     p = state.current_player if player is None else player
-    h_legal = np.zeros((WALL_GRID, WALL_GRID), dtype=bool)
-    v_legal = np.zeros((WALL_GRID, WALL_GRID), dtype=bool)
+    n = state.size
+    goals = goal_rows(n)
+    h_legal = np.zeros((n - 1, n - 1), dtype=bool)
+    v_legal = np.zeros((n - 1, n - 1), dtype=bool)
     if state.walls_left[p] <= 0:
         return h_legal, v_legal
 
@@ -283,20 +323,20 @@ def legal_walls(state: GameState, player: Optional[int] = None) -> Tuple[np.ndar
     on_path_h = np.zeros_like(h_fit)
     on_path_v = np.zeros_like(v_fit)
     for q in (0, 1):
-        ph, pv = walls_on_path(_shortest_path(south, east, state.pawns[q], GOAL_ROWS[q]))
+        ph, pv = walls_on_path(_shortest_path(south, east, state.pawns[q], goals[q]), n - 1)
         on_path_h |= ph
         on_path_v |= pv
 
     # Pruning 2: a wall can only close a loop if it touches the border/other walls at >= 2 points.
-    touch = np.zeros((BOARD_SIZE + 1, BOARD_SIZE + 1), dtype=bool)
+    touch = np.zeros((n + 1, n + 1), dtype=bool)
     touch[0, :] = touch[-1, :] = touch[:, 0] = touch[:, -1] = True
     for i, j in zip(*np.nonzero(state.h_walls)):
         touch[i + 1, j:j + 3] = True
     for i, j in zip(*np.nonzero(state.v_walls)):
         touch[i:i + 3, j + 1] = True
     t = touch.astype(np.int8)
-    h_touch = t[1:9, 0:8] + t[1:9, 1:9] + t[1:9, 2:10]
-    v_touch = t[0:8, 1:9] + t[1:9, 1:9] + t[2:10, 1:9]
+    h_touch = t[1:n, 0:n - 1] + t[1:n, 1:n] + t[1:n, 2:n + 1]
+    v_touch = t[0:n - 1, 1:n] + t[1:n, 1:n] + t[2:n + 1, 1:n]
 
     h_check = h_fit & on_path_h & (h_touch >= 2)
     v_check = v_fit & on_path_v & (v_touch >= 2)
@@ -310,7 +350,7 @@ def legal_walls(state: GameState, player: Optional[int] = None) -> Tuple[np.ndar
                 cells = _wall_edges(i, j, horizontal)
                 for k, a, b in cells:
                     tables[k][a][b] = True
-                legal[i, j] = all(_has_path(tables[0], tables[1], state.pawns[q], GOAL_ROWS[q]) for q in (0, 1))
+                legal[i, j] = all(_has_path(tables[0], tables[1], state.pawns[q], goals[q]) for q in (0, 1))
                 for k, a, b in cells:
                     tables[k][a][b] = False
     return h_legal, v_legal
@@ -332,7 +372,7 @@ def is_legal(state: GameState, action: Action) -> bool:
         return False
     if isinstance(action, PawnMove):
         return (action.row, action.col) in legal_pawn_moves(state)
-    if not (0 <= action.row < WALL_GRID and 0 <= action.col < WALL_GRID):
+    if not (0 <= action.row < state.size - 1 and 0 <= action.col < state.size - 1):
         return False
     h, v = legal_walls(state)
     return bool((h if action.horizontal else v)[action.row, action.col])
@@ -367,20 +407,21 @@ def apply_action(state: GameState, action: Action, validate: bool = True) -> Gam
 def render_ascii(state: GameState) -> str:
     """Text picture of the board. 0/1 = pawns, | and --- = walls, row 0 at the top."""
     south, east = state.edges()
-    lines = ['    ' + '   '.join(str(c) for c in range(BOARD_SIZE))]
-    for r in range(BOARD_SIZE):
+    n = state.size
+    lines = ['    ' + '   '.join(str(c) for c in range(n))]
+    for r in range(n):
         row = '%i  ' % r
-        for c in range(BOARD_SIZE):
+        for c in range(n):
             ch = '.'
             for p in (0, 1):
                 if state.pawns[p] == (r, c):
                     ch = str(p)
             row += ' %s ' % ch
-            if c < WALL_GRID:
+            if c < n - 1:
                 row += '|' if east[r][c] else ' '
         lines.append(row)
-        if r < WALL_GRID:
-            lines.append('   ' + ' '.join('---' if south[r][c] else '   ' for c in range(BOARD_SIZE)))
+        if r < n - 1:
+            lines.append('   ' + ' '.join('---' if south[r][c] else '   ' for c in range(n)))
     lines.append('walls left: P0=%i  P1=%i   to move: P%i   turn %i'
                  % (state.walls_left[0], state.walls_left[1], state.current_player, state.turn))
     return '\n'.join(lines)

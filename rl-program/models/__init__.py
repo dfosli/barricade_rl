@@ -4,13 +4,14 @@ available everywhere without touching any other code.
 
     from models import available_models, create_model, load_agent
     net = create_model('mlp', hidden=(512, 512))
+    net = create_model('mlp', board_size=5)     # the same model for the 5x5 board
 """
 import importlib
 import pkgutil
 import traceback
 
-from .base import (CHECKPOINT_DIR, QuoridorModel, TorchAgent, available_models, checkpoint_path,
-                   create_model, get_model_class, list_checkpoints, load_agent, load_checkpoint,
+from .base import (CHECKPOINT_DIR, QuoridorModel, TorchAgent, available_models, checkpoint_info,
+                   checkpoint_path, create_model, get_model_class, list_checkpoints, load_agent, load_checkpoint,
                    load_model, register_model, save_checkpoint, vector_to_planes)
 
 for _module in pkgutil.iter_modules(__path__):

@@ -35,6 +35,11 @@ DEF_COLS = 9
 # Number of Walls per player
 NUM_WALLS = 10
 
+# Board sizes selectable in the menu: {size: walls per player}. 5x5 is small enough for tabular RL.
+BOARD_SIZES = {9: 10, 5: 2}
+# Every board size is drawn in the same area: cells grow on smaller boards (48 px on 9x9, 96 px on 5x5)
+BOARD_AREA = DEF_ROWS * (CELL_WIDTH + CELL_PAD) + CELL_PAD
+
 # ---------------------------------------------------------------- Colors (dark theme)
 BG_COLOR = Color(12, 12, 12)                 # window background
 PANEL_COLOR = Color(26, 26, 26)              # board panel and player cards
@@ -47,6 +52,8 @@ LABEL_COLOR = Color(120, 125, 135)           # a-i / 1-9 labels
 TEXT_COLOR = Color(225, 225, 225)
 MUTED_TEXT_COLOR = Color(140, 140, 145)
 DEBUG_TEXT_COLOR = Color(110, 110, 115)      # A.I. distance numbers in debug mode
+VALUE_TEXT_COLOR = Color(88, 88, 94)         # agent action values on the board ("Show agent values")
+VALUE_BEST_COLOR = Color(165, 165, 170)      # ... the action it would play
 
 PAWN_COLORS = (Color(239, 68, 68),           # red  (player 1, starts at the bottom)
                Color(59, 130, 246))          # blue (player 2, starts at the top)

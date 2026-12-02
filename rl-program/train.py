@@ -17,17 +17,19 @@ import time
 import numpy as np
 import torch
 
-from models import (TorchAgent, available_models, create_model, get_model_class, list_checkpoints,
-                    load_checkpoint, save_checkpoint)
+from models import (TorchAgent, available_models, checkpoint_info, create_model, get_model_class,
+                    list_checkpoints, load_checkpoint, save_checkpoint)
 from quoridor_rl import GreedyPathAgent, HeuristicAgent, QuoridorEnv, RandomAgent, evaluate
 
 CONFIG = {
     'model': 'mlp',               # any name from available_models()
     'model_kwargs': {},           # constructor arguments, e.g. {'hidden': (512, 512)}
+    'board_size': 9,              # 9 (standard, 10 walls each) or 5 (small, 2 walls each)
     'run_name': None,             # checkpoint name (default: model name) -> checkpoints/<run>.pt
     'episodes': 400,
     'eval_every': 50,
     'eval_games': 20,
+    'eval_opponent_epsilon': 0.1,  # random moves of the heuristic bot in evaluation (0 = the same game every time)
     'epsilon': 0.2,               # exploration of the learning agent
     'opponent': 'random',         # training opponent: 'random' (easiest), 'greedy', 'heuristic' (hardest)
     'opponent_epsilon': 0.3,      # for 'greedy'/'heuristic': fraction of random moves (makes them weaker)
@@ -88,7 +90,7 @@ def gradient_descent_step(net, transitions: list, returns: np.ndarray, learning_
     targets = torch.as_tensor(returns, device=device)
 
     # 1. Forward pass: the network's score for the action that was actually played
-    q_all = net.action_values(obs)                                  # (steps, 140)
+    q_all = net.action_values(obs)                                  # (steps, n_actions)
     q_taken = q_all.gather(1, actions.unsqueeze(1)).squeeze(1)      # (steps,)
 
     # 2. Loss: how far the predictions are from what really happened
@@ -119,9 +121,9 @@ def train(cfg=CONFIG, resume: bool = False):
         start_episode = extra.get('episode', 0)
         print('Resumed %s (%s) from episode %i' % (run_name, net.model_name, start_episode))
     else:
-        net = create_model(cfg['model'], **cfg['model_kwargs']).to(device)
-    print('Model %s %s: %i parameters -> checkpoints/%s.pt'
-          % (net.model_name, net.config, net.num_parameters(), run_name))
+        net = create_model(cfg['model'], board_size=cfg['board_size'], **cfg['model_kwargs']).to(device)
+    print('Model %s %s on %ix%i: %i parameters -> checkpoints/%s.pt'
+          % (net.model_name, net.config, net.board_size, net.board_size, net.num_parameters(), run_name))
 
     opponents = {
         'random': lambda: RandomAgent(seed=cfg['seed']),
@@ -131,7 +133,8 @@ def train(cfg=CONFIG, resume: bool = False):
     env = QuoridorEnv(opponent=opponents[cfg['opponent']](),
                       agent_player='random', max_turns=cfg['max_turns'],
                       include_distances=net.include_distances,
-                      distance_reward=cfg['distance_reward'], seed=cfg['seed'])
+                      distance_reward=cfg['distance_reward'], seed=cfg['seed'],
+                      board_size=net.board_size)
     agent = TorchAgent(net, device=device, epsilon=cfg['epsilon'], seed=cfg['seed'])
     net.train()
 
@@ -149,7 +152,8 @@ def train(cfg=CONFIG, resume: bool = False):
         if episode % cfg['eval_every'] == 0:
             greedy = TorchAgent(net, device=device)
             res_r = evaluate(greedy, opponent='random', n_games=cfg['eval_games'])
-            res_h = evaluate(greedy, opponent='heuristic', n_games=cfg['eval_games'])
+            res_h = evaluate(greedy, opponent=HeuristicAgent(epsilon=cfg['eval_opponent_epsilon'], seed=episode),
+                             n_games=cfg['eval_games'])
             print('ep %5i | loss %.4f | avg return %+.2f | win vs random %.0f%% | vs heuristic %.0f%% | %.0fs'
                   % (episode, np.mean(losses[-cfg['eval_every']:]), np.mean(returns[-cfg['eval_every']:]),
                      100 * res_r['win_rate'], 100 * res_h['win_rate'], time.time() - t0))
@@ -162,7 +166,8 @@ def print_overview():
         print('  %-12s %s' % (name, get_model_class(name).description))
     print('Checkpoints:')
     for path in list_checkpoints() or []:
-        print('  %s' % path.stem)
+        info = checkpoint_info(path)
+        print('  %-20s %-10s %ix%i' % (path.stem, info['model_name'], info['board_size'], info['board_size']))
 
 
 if __name__ == '__main__':

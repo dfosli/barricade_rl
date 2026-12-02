@@ -1,7 +1,7 @@
 from typing import Set, List, Union
 import pygame
 
-from ..logger import log
+from ..logger import log, LogLevel
 from .. import config as cfg
 
 from ..ai.action import ActionMovePawn, ActionPlaceWall
@@ -31,8 +31,12 @@ class Board(Drawable):
                  border_size=cfg.BOARD_BRD_SIZE,
                  ai_players=(1,),
                  ai_level=None,
-                 headless=False):
+                 headless=False,
+                 num_walls=cfg.NUM_WALLS):
         """
+        rows, cols: board size (9 x 9 standard, 5 x 5 small). Cells are scaled so every size fills
+                    the same screen area.
+        num_walls:  walls per player (10 on 9 x 9, see cfg.BOARD_SIZES).
         ai_players: indices of the pawns moved by the built-in A.I. (0 = red/bottom, 1 = blue/top).
         ai_level:   search depth of the built-in A.I. (defaults to cfg.LEVEL).
         headless:   if True nothing is ever drawn (used for fast simulation / RL training).
@@ -41,11 +45,22 @@ class Board(Drawable):
         self.headless = headless
         self.player_labels = None  # e.g. ['Human', 'Built-in AI'], shown on the player cards
         self.highlighted = set()   # cells outlined as legal moves for a human player
+        # Optional function(board) -> dict with an agent's action values for the player to move, drawn
+        # on the board ("Show agent values" in the menu). Format: see overlay_values().
+        self.value_overlay = None
+        self._overlay_cache = (None, None)
+        # Step mode ("Step through bot moves" in the menu): a bot waits until the user presses
+        # "Let it move" (or Space); step_requested is set by that press, step_button_rect is the button
+        self.step_mode = False
+        self.step_requested = False
+        self.step_button_rect = None
         self.aborted = False  # Set by abort() when the game is left before it ends
         self._state = None
         self.rows: int = rows
         self.cols: int = cols
         self.cell_pad = cell_padding
+        self.cell_size = (cfg.BOARD_AREA - cell_padding) // max(rows, cols) - cell_padding
+        self.num_walls = num_walls
         self.mouse_wall = None  # Wall painted on mouse move
         self.player: int = 0  # Current player 0 or 1
         self.board: List[List[Cell]] = []
@@ -62,13 +77,15 @@ class Board(Drawable):
                             color=cfg.PAWN_A_COL,
                             border_color=cfg.PAWN_BORDER_COL,
                             coord=Coord(rows - 1, cols >> 1),  # Centered
+                            walls=num_walls,
                             # URL = SERVER_URL + ':%i' % (BASE_PORT + PAWNS)
                             )]
         self.pawns += [Pawn(screen=screen,
                             board=self,
                             color=cfg.PAWN_B_COL,
                             border_color=cfg.PAWN_BORDER_COL,
-                            coord=Coord(0, col=cols >> 1)  # Centered
+                            coord=Coord(0, col=cols >> 1),  # Centered
+                            walls=num_walls,
                             )]
 
         self.regenerate_board(cfg.CELL_COLOR, cfg.CELL_BORDER_COLOR)
@@ -96,11 +113,13 @@ class Board(Drawable):
         self._player = value
         self._state = None  # The serialized state starts with the current player
 
-    def regenerate_board(self, c_color, cb_color, c_width=cfg.CELL_WIDTH, c_height=cfg.CELL_HEIGHT):
+    def regenerate_board(self, c_color, cb_color, c_width=None, c_height=None):
         """ Regenerate board colors and get_cell positions.
         Must be called on initialization or whenever a screen attribute
         changes (eg. color, board size, etc)
         """
+        c_width = self.cell_size if c_width is None else c_width
+        c_height = self.cell_size if c_height is None else c_height
         y = cfg.BOARD_MARGIN + self.cell_pad
         for i in range(self.rows):
             x = cfg.BOARD_MARGIN + self.cell_pad
@@ -151,14 +170,76 @@ class Board(Drawable):
                     p.distances.draw()
                     break
 
+        values = self.overlay_values()
+        if values:
+            self.draw_move_values(values)
+
         for wall in self.walls:
             wall.draw()
+
+        if values:
+            self.draw_wall_values(values)
+
+    # ------------------------------------------------------------------ agent value overlay
+    def overlay_values(self):
+        """ The agent values to draw for the current position, or None. Computed once per position.
+
+        value_overlay(board) returns None or a dict:
+            'moves': {(row, col): value}             legal pawn moves, by destination square
+            'walls': [((row, col, horiz), value)]    the walls to show (the best few)
+            'best':  ('move', row, col) | ('wall', row, col, horiz) | None
+            'source': str                            whose values these are (shown under the cards)
+            'note':  str | None                      e.g. 'position not in the table'
+        """
+        if self.value_overlay is None or self.finished:
+            return None
+        key = (self.state, len(self.walls))
+        if self._overlay_cache[0] != key:
+            try:
+                result = self.value_overlay(self)
+            except Exception as e:  # never let the overlay break the game
+                log('Value overlay failed: %s' % e, LogLevel.WARN)
+                result = None
+            self._overlay_cache = (key, result)
+        return self._overlay_cache[1]
+
+    @staticmethod
+    def _value_text(v: float) -> str:
+        return '%+.2f' % v
+
+    def draw_move_values(self, values):
+        """ Value of each legal pawn move, in the middle of its destination square """
+        fsize = max(18, self.cell_size // 3)
+        best = values.get('best')
+        for (r, c), v in values.get('moves', {}).items():
+            color = cfg.VALUE_BEST_COLOR if best == ('move', r, c) else cfg.VALUE_TEXT_COLOR
+            self.msg(*self.board[r][c].rect.center, self._value_text(v), color, fsize, anchor='center')
+
+    def draw_wall_values(self, values):
+        """ The best walls: a faint outline where the wall would go, and its value at its middle """
+        best = values.get('best')
+        fsize = max(16, self.cell_size // 4)
+        used = set()
+        for (r, c, horiz), v in values.get('walls', []):
+            wall = self.new_wall(Coord(r, c), horiz, cfg.VALUE_TEXT_COLOR)
+            color = cfg.VALUE_BEST_COLOR if best == ('wall', r, c, horiz) else cfg.VALUE_TEXT_COLOR
+            pygame.draw.rect(self.screen, color, wall.rect.inflate(-2 * cfg.WALL_INSET, -2 * cfg.WALL_INSET),
+                             width=1, border_radius=4)
+            cell = self.board[r][c]
+            x, y = cell.rect.right + self.cell_pad // 2, cell.rect.bottom + self.cell_pad // 2
+            if (r, c) in used:  # a horizontal and a vertical wall share the same middle point
+                y += fsize
+            used.add((r, c))
+            text = Board._font(fsize).render(self._value_text(v), True, color)
+            box = text.get_rect(center=(x, y)).inflate(6, 2)
+            pygame.draw.rect(self.screen, cfg.PANEL_COLOR, box, border_radius=4)
+            self.screen.blit(text, text.get_rect(center=box.center))
 
     @property
     def panel_rect(self) -> pygame.Rect:
         """ The rounded board panel: cells + gaps + room for the coordinate labels """
-        w = self.cols * (cfg.CELL_WIDTH + self.cell_pad) + self.cell_pad + cfg.LABEL_SPACE
-        h = self.rows * (cfg.CELL_HEIGHT + self.cell_pad) + self.cell_pad + cfg.LABEL_SPACE
+        w = self.cols * (self.cell_size + self.cell_pad) + self.cell_pad + cfg.LABEL_SPACE
+        h = self.rows * (self.cell_size + self.cell_pad) + self.cell_pad + cfg.LABEL_SPACE
         return pygame.Rect(cfg.BOARD_MARGIN, cfg.BOARD_MARGIN, w, h)
 
     def get_cell(self, coord: Coord) -> Cell:
@@ -313,14 +394,15 @@ class Board(Drawable):
 
         # Wall: Guess if it is horizontal or vertical
         horiz = x < (cell.x + cell.width)
+        last_i, last_j = self.rows - 2, self.cols - 2  # walls are anchored on a (rows-1) x (cols-1) grid
         if horiz:
-            if j > 7:
-                j = 7
+            if j > last_j:
+                j = last_j
         else:
-            if i > 7:
-                i = 7
+            if i > last_i:
+                i = last_i
 
-        if i > 7 or j > 7:
+        if i > last_i or j > last_j:
             return None
 
         return self.new_wall(Coord(i, j), horiz, cfg.WALL_PREVIEW_COLORS[self.player])
@@ -432,7 +514,7 @@ class Board(Drawable):
         # Walls left: one small bar per wall, in the player's wall color
         self.msg(card.x + 16, card.y + 88, 'Walls', cfg.MUTED_TEXT_COLOR, 20, anchor='midleft')
         bar_x = card.x + 70
-        for k in range(cfg.NUM_WALLS):
+        for k in range(self.num_walls):
             c = cfg.WALL_COLORS[player_num] if k < pawn.walls else cfg.WALL_USED_COLOR
             pygame.draw.rect(self.screen, c, (bar_x + k * 14, card.y + 77, 7, 22), border_radius=3)
         self.msg(card.right - 16, card.y + 88, str(pawn.walls), cfg.TEXT_COLOR, 26, anchor='midright')
@@ -465,14 +547,38 @@ class Board(Drawable):
                                       'Click between squares to place a wall.',
                                       'ESC: back to the menu')):
                 self.msg(x, y + 24 * k, line, cfg.MUTED_TEXT_COLOR, 20)
+            values = self.overlay_values()
+            if values:
+                self.msg(x, y + 96, 'Values: %s' % values.get('source', 'agent'), cfg.VALUE_BEST_COLOR, 20)
+                self.msg(x, y + 120, values.get('note') or 'brightest = what it would play',
+                         cfg.MUTED_TEXT_COLOR, 20)
+            self.step_button_rect = None
+            if self.waiting_for_step:
+                rect = pygame.Rect(x - 4, y + 152, first.width - 2, 46)
+                color = cfg.PAWN_COLORS[self.player]
+                pygame.draw.rect(self.screen, color, rect, border_radius=10)
+                self.msg(*rect.center, 'Let %s move  (Space)' % cfg.PLAYER_NAMES[self.player],
+                         cfg.TEXT_COLOR, 26, anchor='center')
+                self.step_button_rect = rect
+
+    @property
+    def waiting_for_step(self) -> bool:
+        """ Step mode: a bot is to move and waits for the user to press "Let it move" """
+        return (self.step_mode and not self.finished and not self.computing and not self.aborted
+                and self.current_player.AI is not None)
 
     _fonts = {}
 
-    def msg(self, x, y, str_, color=cfg.TEXT_COLOR, fsize=cfg.FONT_SIZE, anchor='topleft'):
-        """ Draws text; (x, y) is the point given by ``anchor`` ('topleft', 'center', 'midright', ...) """
+    @staticmethod
+    def _font(fsize: int) -> pygame.font.Font:
         font = Board._fonts.get(fsize)
         if font is None:
             font = Board._fonts[fsize] = pygame.font.Font(None, fsize)
+        return font
+
+    def msg(self, x, y, str_, color=cfg.TEXT_COLOR, fsize=cfg.FONT_SIZE, anchor='topleft'):
+        """ Draws text; (x, y) is the point given by ``anchor`` ('topleft', 'center', 'midright', ...) """
+        font = Board._font(fsize)
         surf = font.render(str_, True, color)
         self.screen.blit(surf, surf.get_rect(**{anchor: (x, y)}))
 
@@ -530,6 +636,8 @@ class Board(Drawable):
                 break
 
             self.next_player()
+            if self.step_mode:
+                break  # one move per button press; a next bot waits for its own press
 
         self.computing = False  # before drawing, so a human's legal moves get outlined
         self.draw()

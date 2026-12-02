@@ -1,6 +1,7 @@
 """Gym-style Quoridor environment (no gym dependency).
 
     env = QuoridorEnv(opponent='builtin', opponent_level=0)
+    env = QuoridorEnv(opponent='random', board_size=5)    # small 5x5 board, 2 walls each
     obs, info = env.reset()
     while True:
         action = my_agent.act(obs, info['action_mask'])
@@ -25,8 +26,8 @@ from typing import Any, Dict, Optional, Tuple, Union
 import numpy as np
 
 from .agents import GreedyPathAgent, HeuristicAgent, RandomAgent, as_agent
-from .encoding import NUM_ACTIONS, action_mask, encode_observation, index_to_action, obs_size
-from .rules import Action, GameState, apply_action, path_length, render_ascii
+from .encoding import action_mask, encode_observation, index_to_action, num_actions, obs_size
+from .rules import BOARD_SIZE, Action, GameState, apply_action, default_num_walls, path_length, render_ascii
 
 
 class QuoridorEnv:
@@ -37,7 +38,9 @@ class QuoridorEnv:
                  max_turns: int = 200,
                  include_distances: bool = True,
                  distance_reward: float = 0.0,
-                 seed: Optional[int] = None):
+                 seed: Optional[int] = None,
+                 board_size: int = BOARD_SIZE,
+                 num_walls: Optional[int] = None):
         """
         opponent:          None (self-play), 'random', 'greedy', 'heuristic', 'builtin' (engine AI),
                            or any Agent / function(obs, mask) -> action index.
@@ -47,7 +50,11 @@ class QuoridorEnv:
         include_distances: add the two shortest-path lengths to the observation (294 vs 292 values).
         distance_reward:   reward shaping coefficient: + coef * change of (opp_dist - my_dist)
                            per step. 0 = only the sparse +1 / -1 at the end.
+        board_size:        9 (standard) or 5 (small board for tabular methods); any size >= 3 works.
+        num_walls:         walls per player (default: 10 on 9x9, 2 on 5x5).
         """
+        self.board_size = board_size
+        self.num_walls = default_num_walls(board_size) if num_walls is None else num_walls
         self.rng = np.random.default_rng(seed)
         self.opponent_kind = opponent
         self.opponent_level = opponent_level
@@ -61,7 +68,7 @@ class QuoridorEnv:
         self._opponent = None
         if opponent == 'builtin':
             from .engine_bridge import BuiltinAI  # imports pygame, so only when needed
-            self._builtin = BuiltinAI(level=opponent_level)
+            self._builtin = BuiltinAI(level=opponent_level, board_size=board_size, num_walls=self.num_walls)
         elif opponent == 'random':
             self._opponent = RandomAgent(seed=None if seed is None else seed + 1)
         elif opponent == 'greedy':
@@ -71,7 +78,7 @@ class QuoridorEnv:
         elif opponent is not None:
             self._opponent = as_agent(opponent)
 
-        self.state: GameState = GameState.initial()
+        self.state: GameState = self._initial_state()
         self.agent_player = 0
         self.last_opponent_action: Optional[Action] = None
         self._mask_cache = (None, None)
@@ -79,11 +86,11 @@ class QuoridorEnv:
     # ------------------------------------------------------------------ properties
     @property
     def observation_size(self) -> int:
-        return obs_size(self.include_distances)
+        return obs_size(self.include_distances, self.board_size)
 
     @property
     def num_actions(self) -> int:
-        return NUM_ACTIONS
+        return num_actions(self.board_size)
 
     @property
     def current_player(self) -> int:
@@ -93,7 +100,7 @@ class QuoridorEnv:
     def reset(self, seed: Optional[int] = None) -> Tuple[np.ndarray, Dict]:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.state = GameState.initial()
+        self.state = self._initial_state()
         self.last_opponent_action = None
         if self.agent_player_setting == 'random':
             self.agent_player = int(self.rng.integers(2))
@@ -107,7 +114,7 @@ class QuoridorEnv:
         return self._obs(), self._info(mover=None)
 
     def step(self, action: int):
-        """Play canonical action index ``action`` (0..139) for the player to move.
+        """Play canonical action index ``action`` (0..num_actions-1) for the player to move.
 
         Returns (obs, reward, terminated, truncated, info).
         """
@@ -138,7 +145,7 @@ class QuoridorEnv:
         return self._obs(), reward, terminated, truncated, self._info(mover=mover)
 
     def action_mask(self) -> np.ndarray:
-        """(140,) bool mask of legal actions for the player to move (cached per state)."""
+        """(num_actions,) bool mask of legal actions for the player to move (cached per state)."""
         if self._mask_cache[0] is not self.state:
             self._mask_cache = (self.state, action_mask(self.state))
         return self._mask_cache[1]
@@ -155,6 +162,9 @@ class QuoridorEnv:
         return render_ascii(self.state)
 
     # ------------------------------------------------------------------ internals
+    def _initial_state(self) -> GameState:
+        return GameState.initial(size=self.board_size, num_walls=self.num_walls)
+
     def _play(self, action: Action) -> None:
         self.state = apply_action(self.state, action, validate=False)
         if self._builtin is not None:
@@ -183,7 +193,7 @@ class QuoridorEnv:
     def _info(self, mover: Optional[int]) -> Dict:
         viewer = self._viewer()
         if self.state.is_terminal or viewer != self.state.current_player:
-            mask = np.zeros(NUM_ACTIONS, dtype=bool)
+            mask = np.zeros(self.num_actions, dtype=bool)
         else:
             mask = self.action_mask().copy()
         return {
